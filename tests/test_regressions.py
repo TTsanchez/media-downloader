@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import downloader
 import net
 import pot
+import timeline
 import utils
 
 
@@ -130,6 +131,43 @@ class TimeValueTests(unittest.TestCase):
         self.assertEqual(utils.format_time_value(0), "00-00-00")
         self.assertEqual(utils.format_time_value(3723), "01-02-03")
         self.assertEqual(utils.format_time_value(-5), "00-00-00")
+
+    def test_interface_time_format(self):
+        self.assertEqual(utils.format_timecode(0), "00:00:00")
+        self.assertEqual(utils.format_timecode(605), "00:10:05")
+        self.assertEqual(utils.format_timecode(3723), "01:02:03")
+
+
+class TimelineTests(unittest.TestCase):
+    def test_position_roundtrip(self):
+        for value in (0, 10, 3600):
+            x = timeline.x_at_value(value, 400, 7200)
+            self.assertAlmostEqual(timeline.value_at_x(x, 400, 7200), value, places=6)
+
+    def test_position_is_clamped_to_track(self):
+        self.assertEqual(timeline.value_at_x(-50, 400, 100), 0.0)
+        self.assertEqual(timeline.value_at_x(5000, 400, 100), 100.0)
+        self.assertEqual(timeline.x_at_value(-10, 400, 100), timeline.PAD)
+        self.assertEqual(timeline.x_at_value(500, 400, 100), 400 - timeline.PAD)
+
+    def test_unknown_duration_keeps_slider_at_start(self):
+        self.assertEqual(timeline.value_at_x(200, 400, 0), 0.0)
+        self.assertEqual(timeline.x_at_value(10, 400, 0), timeline.PAD)
+
+    def test_range_is_limited_by_duration_and_gap(self):
+        self.assertEqual(timeline.clamp_range(10, 20, 600), (10.0, 20.0))
+        self.assertEqual(timeline.clamp_range(-5, 900, 600), (0.0, 600.0))
+        self.assertEqual(timeline.clamp_range(599.5, None, 600), (599.0, 600.0))
+        start, end = timeline.clamp_range(20, 20, 600)
+        self.assertGreaterEqual(end - start, timeline.MIN_GAP)
+
+    def test_zero_duration_has_no_range(self):
+        self.assertEqual(timeline.clamp_range(10, 20, 0), (0.0, 0.0))
+
+    def test_span_text(self):
+        self.assertEqual(timeline.format_span(10), "10 с")
+        self.assertEqual(timeline.format_span(83), "1:23")
+        self.assertEqual(timeline.format_span(3723), "1:02:03")
 
 
 class DownloadTests(unittest.TestCase):

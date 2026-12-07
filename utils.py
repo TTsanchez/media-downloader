@@ -601,6 +601,14 @@ def format_time_value(seconds: float) -> str:
     return f"{hours:02d}-{minutes:02d}-{secs:02d}"
 
 
+def format_timecode(seconds: float) -> str:
+    """Форматирует секунды для полей интерфейса: ``01:02:03``."""
+    total = max(0, int(round(seconds)))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
 def is_music_url(url: str) -> bool:
     """Ссылка ведёт на музыкальный сервис, а не на видео."""
     try:

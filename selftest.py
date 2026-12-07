@@ -20,7 +20,7 @@ import utils
 
 REPORT_NAME = "selftest.txt"
 APP_MODULES = ("utils", "net", "diagnostics", "pot", "ffmpeg_tools", "components", "bootstrap",
-               "history", "thumbnails", "notifications")
+               "history", "thumbnails", "notifications", "timeline")
 OK = "OK"
 ERROR = "ОШИБКА"
 INFO = "ИНФО"

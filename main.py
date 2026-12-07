@@ -65,6 +65,7 @@ from history import History
 from notifications import SystemNotifier
 import history as history_store
 import thumbnails
+from timeline import RangeSlider
 from pot import (
     SERVER_HOST,
     SERVER_PORT,
@@ -85,6 +86,7 @@ from utils import (
     format_bytes,
     format_duration,
     format_eta,
+    format_timecode,
     get_app_asset,
     get_app_version,
     get_default_download_dir,
@@ -145,6 +147,16 @@ ACCENT_DIM = "#2a4877"
 SUCCESS = "#3ecf8e"
 WARNING = "#f0b45c"
 DANGER = "#ef6b6b"
+
+TIMELINE_COLORS = {
+    "surface": SURFACE,
+    "track": SURFACE_HOVER,
+    "border": BORDER,
+    "accent": ACCENT,
+    "text": TEXT,
+    "muted": MUTED,
+    "on_accent": FIELD_BG,
+}
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -362,12 +374,107 @@ class YTApp(ttkb.Window):
             raise ValueError("Укажите начало или конец фрагмента.")
         return parse_time_range(start_text, end_text)
 
+    def _timeline_duration(self) -> float:
+        """Длительность ролика для шкалы; у плейлистов и трансляций — 0."""
+        info = self._current_info or {}
+        if info.get("entries"):
+            return 0.0
+        src = self._pick_format_source(info) or {}
+        try:
+            return max(0.0, float(src.get("duration") or 0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _refresh_timeline(self):
+        """Включает шкалу, когда известна длительность и фрагмент нужен."""
+        timeline = getattr(self, "timeline", None)
+        if timeline is None:
+            return
+        timeline.set_duration(self._timeline_duration())
+        timeline.set_enabled(bool(self.fragment_var.get()))
+        if timeline.can_select():
+            self._sync_timeline_from_entries()
+
+    def _sync_timeline_from_entries(self):
+        """Переставляет маркеры по времени из полей ввода."""
+        timeline = getattr(self, "timeline", None)
+        if timeline is None or self._syncing_timeline or not timeline.can_select():
+            return
+        start_text = self.fragment_start_var.get().strip()
+        end_text = self.fragment_end_var.get().strip()
+        if not start_text and not end_text:
+            start, end = 0.0, self._timeline_duration()
+        else:
+            try:
+                start, end = parse_time_range(start_text, end_text)
+            except ValueError:
+                return
+        self._syncing_timeline = True
+        try:
+            timeline.set_range(start, end if end is not None else self._timeline_duration())
+        finally:
+            self._syncing_timeline = False
+
+    def _on_fragment_text_change(self, *_args):
+        if self._syncing_timeline:
+            return
+        self._sync_timeline_from_entries()
+        self._refresh_estimate_label()
+
+    def _on_timeline_change(self, start: float, end: float):
+        """Переносит выбранный на шкале диапазон в поля ввода."""
+        if self._syncing_timeline:
+            return
+        self._syncing_timeline = True
+        try:
+            self.fragment_start_var.set(format_timecode(start))
+            duration = self._timeline_duration()
+            if duration and end >= duration - 0.5:
+                # Маркер у правого края — это «до конца ролика».
+                self.fragment_end_var.set("")
+            else:
+                self.fragment_end_var.set(format_timecode(end))
+        finally:
+            self._syncing_timeline = False
+        self._refresh_estimate_label()
+
+    def _clamp_fragment_fields(self):
+        """Приводит введённое время к длительности нового ролика."""
+        timeline = getattr(self, "timeline", None)
+        duration = self._timeline_duration()
+        if timeline is None or duration <= 0:
+            return
+        start_text = self.fragment_start_var.get().strip()
+        end_text = self.fragment_end_var.get().strip()
+        if not start_text and not end_text:
+            return
+        try:
+            start, end = parse_time_range(start_text, end_text)
+        except ValueError:
+            return
+        timeline.set_range(start, end)
+        start, stop = timeline.get_range()
+        self._syncing_timeline = True
+        try:
+            self.fragment_start_var.set(format_timecode(start))
+            if end is None or stop >= duration - 0.5:
+                self.fragment_end_var.set("")
+            else:
+                self.fragment_end_var.set(format_timecode(stop))
+        finally:
+            self._syncing_timeline = False
+
     def _on_fragment_change(self):
-        state = "normal" if self.fragment_var.get() else "disabled"
+        enabled = self.fragment_var.get()
+        state = "normal" if enabled else "disabled"
         for entry in (self.ent_frag_start, self.ent_frag_end):
             entry.configure(state=state)
-        if self.fragment_var.get():
-            self.ent_frag_start.focus_set()
+        self._refresh_timeline()
+        if enabled:
+            if self.timeline.can_select():
+                self.timeline.focus_canvas()
+            else:
+                self.ent_frag_start.focus_set()
         self._refresh_estimate_label()
         self._update_state()
 
@@ -714,6 +821,7 @@ class YTApp(ttkb.Window):
         self.fragment_var = tk.BooleanVar(value=False)
         self.fragment_start_var = v()
         self.fragment_end_var = v()
+        self._syncing_timeline = False
         self._last_clip = ""
         self._ui_ready = False
 
@@ -825,9 +933,10 @@ class YTApp(ttkb.Window):
         self.chk_fragment.pack(side=LEFT)
         add_tooltip(
             self.chk_fragment,
-            "Скачать только часть ролика. Время — чч:мм:сс или мм:сс. "
-            "Пустое начало — с начала, пустой конец — до конца. "
-            "Действует для одиночной загрузки; в очереди фрагмент не применяется.",
+            "Скачать только часть ролика. Потяните маркеры на шкале или введите "
+            "время в поля — чч:мм:сс или мм:сс. Пустое начало — с начала, пустой "
+            "конец — до конца. Действует для одиночной загрузки; в очереди "
+            "фрагмент не применяется.",
         )
         ttkb.Label(frag_row, text="с", bootstyle="secondary").pack(side=LEFT, padx=(10, 4))
         self.ent_frag_start = ttkb.Entry(
@@ -839,14 +948,25 @@ class YTApp(ttkb.Window):
             frag_row, textvariable=self.fragment_end_var, width=10, state="disabled",
         )
         self.ent_frag_end.pack(side=LEFT)
-        for entry in (self.ent_frag_start, self.ent_frag_end):
-            entry.bind("<KeyRelease>", lambda e: self._refresh_estimate_label())
         ttkb.Label(
             frag_row,
             text="чч:мм:сс; пусто — от начала или до конца",
             bootstyle="secondary",
             font=("Segoe UI", 8),
         ).pack(side=LEFT, padx=(10, 0))
+
+        self.timeline = RangeSlider(
+            fbox, colors=TIMELINE_COLORS, on_change=self._on_timeline_change,
+        )
+        self.timeline.pack(fill=X, pady=(6, 0))
+        add_tooltip(
+            self.timeline.canvas,
+            "Потяните маркеры, чтобы выбрать начало и конец. "
+            "Стрелки — ±1 с, Shift+стрелки — ±10 с, Home и End — границы ролика. "
+            "Точные значения можно ввести в поля выше.",
+        )
+        self.fragment_start_var.trace_add("write", self._on_fragment_text_change)
+        self.fragment_end_var.trace_add("write", self._on_fragment_text_change)
 
         self.audio_box = ttkb.LabelFrame(tab_fmt, text=" Настройки аудио ", padding=(14, 6, 14, 6))
         self.audio_box.pack(fill=X, pady=(6, 0))
@@ -1916,6 +2036,9 @@ class YTApp(ttkb.Window):
 
     def _populate_formats(self, info: dict):
         self._current_info = info or {}
+        self._refresh_timeline()
+        if self.fragment_var.get():
+            self._clamp_fragment_fields()
         self.preset_var.set(QUALITY_PRESETS[0])
         for iid in self.fmt_tree.get_children():
             self.fmt_tree.delete(iid)
